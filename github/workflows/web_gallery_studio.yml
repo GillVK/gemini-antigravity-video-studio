@@ -1,0 +1,301 @@
+name: Web Gallery & Auto Video Studio
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: 'Video Topic (ya AUTO chhod dein)'
+        required: true
+        default: 'AUTO'
+      voice:
+        description: 'Hindi Voice'
+        required: true
+        default: 'hi-IN-MadhurNeural'
+        type: choice
+        options:
+          - hi-IN-MadhurNeural
+          - hi-IN-SwaraNeural
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-video:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Fast Python Media Tools
+        run: |
+          pip install --quiet edge-tts requests pillow
+
+      - name: Generate Unique Video & Update Live Website
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TOPIC: ${{ github.event.inputs.topic || 'AUTO' }}
+          VOICE: ${{ github.event.inputs.voice || 'hi-IN-MadhurNeural' }}
+        run: |
+          cat << 'EOF' > web_studio.py
+          import os, json, re, time, math, urllib.parse, subprocess, requests
+          from PIL import Image, ImageDraw, ImageFilter
+
+          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          raw_topic = os.environ.get("TOPIC", "AUTO").strip()
+          voice = os.environ.get("VOICE", "hi-IN-MadhurNeural").strip()
+
+          os.makedirs("docs/videos", exist_ok=True)
+          manifest_path = "docs/videos.json"
+          videos_list = []
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as mf:
+                  videos_list = json.load(mf)
+
+          past_titles = ", ".join(v["title"] for v in videos_list[:20]) if videos_list else "None"
+          topic_rule = (
+              f"Pick ONE fresh, mind-blowing viral topic in Science, Space, or Dark Psychology. Never repeat: [{past_titles}]."
+              if raw_topic.upper() == "AUTO" or not raw_topic
+              else f"Create a video on this exact topic: '{raw_topic}'."
+          )
+
+          prompt = (
+              f"{topic_rule} "
+              "Return ONLY valid JSON with exact keys: "
+              "\"title\" (catchy Hinglish title, 5-8 words), "
+              "\"hindi_script\" (55-65 words punchy Hindi narration in Devanagari script, no emojis), "
+              "\"hinglish_lines\" (list of 6 ALL-CAPS Hinglish subtitle lines, 3-5 words each), "
+              "\"scene_prompts\" (list of 5 distinct 9:16 vertical 8k cinematic visual descriptions, zero text)."
+          )
+
+          raw_text = ""
+          if api_key:
+              try:
+                  u1 = "".join(("https://", "generativelanguage.googleapis", ".com/v1beta/models/gemini-3.5-flash-lite:generateContent"))
+                  r1 = requests.post(
+                      u1,
+                      headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                      json={"contents": [{"parts": [{"text": prompt}]}]},
+                      timeout=30
+                  ).json()
+                  if "candidates" in r1:
+                      raw_text = r1["candidates"][0]["content"]["parts"][0]["text"]
+              except Exception as e:
+                  print("Primary AI skip:", e)
+
+          if "hindi_script" not in raw_text:
+              try:
+                  u2 = "".join(("https://", "text.pollinations", ".ai/"))
+                  r2 = requests.post(
+                      u2,
+                      json={"messages": [{"role": "user", "content": prompt}], "model": "openai"},
+                      timeout=40
+                  )
+                  if r2.status_code == 200:
+                      raw_text = r2.text
+              except Exception as e:
+                  print("Fallback AI skip:", e)
+
+          data = {}
+          try:
+              m = re.search(r'\{.*\}', raw_text, re.S)
+              if m:
+                  data = json.loads(m.group(0))
+          except Exception as e:
+              print("JSON fallback:", e)
+
+          title = str(data.get("title") or f"Viral 3D Discovery #{len(videos_list)+1}").strip()
+          hindi_script = str(data.get("hindi_script") or "").strip()
+          if len(hindi_script) < 25:
+              hindi_script = (
+                  f"क्या आप जानते हैं कि {title} के पीछे एक ऐसा गहरा रहस्य छिपा है जिसे वैज्ञानिक भी देखकर हैरान हैं? "
+                  "जब ऊर्जा और गुरुत्वाकर्षण अपनी चरम सीमा पर पहुँचते हैं, तो समय की रफ़्तार बदल जाती है और असंभव भी हकीकत बन जाता है।"
+              )
+
+          hinglish_lines = data.get("hinglish_lines") or []
+          if not isinstance(hinglish_lines, list) or len(hinglish_lines) < 3:
+              hinglish_lines = [
+                  "ISKA ASLI SACH HOSH UDA DEGA!",
+                  "VIGYAN BHI ISSE DEKH HAIRAN HAI",
+                  "YAHAN SAMAY KI RAFTAR BADAL JAATI HAI",
+                  "HAR SECOND NAYA RAHASYA KHULTA HAI",
+                  "YEH BAAT BAHUT KAM LOG JAANTE HAIN",
+                  "ROZ NAYE VIDEOS KE LIYE FOLLOW KAREIN!"
+              ]
+          hinglish_lines = [str(x).upper()[:42] for x in hinglish_lines[:6]]
+
+          scene_prompts = data.get("scene_prompts") or []
+          if not isinstance(scene_prompts, list) or len(scene_prompts) < 5:
+              scene_prompts = [
+                  f"hyper detailed 8k 3d render of {title}, volumetric cosmic lighting, dark space",
+                  f"cinematic macro shot of {title}, glowing neon cyan and gold energy waves",
+                  f"futuristic quantum visualization of {title}, dramatic shadows, unreal engine 5",
+                  f"wide angle epic sci-fi environment of {title}, glowing particles, ultra crisp",
+                  f"grand climax 8k visual of {title}, radiant horizon, photorealistic"
+              ]
+
+          with open("script.txt", "w", encoding="utf-8") as sf:
+              sf.write(hindi_script)
+
+          subprocess.run(["edge-tts", "--voice", voice, "--rate=+6%", "--file", "script.txt", "--write-media", "voice.mp3"], check=True)
+
+          os.makedirs("scenes", exist_ok=True)
+          img_host = "".join(("https://", "image.pollinations", ".ai/prompt/"))
+          palettes = [
+              ((6, 12, 30), (0, 220, 255), (255, 130, 0)),
+              ((22, 6, 30), (255, 50, 170), (0, 240, 210)),
+              ((5, 24, 24), (0, 255, 160), (255, 210, 0)),
+              ((28, 10, 8), (255, 80, 20), (70, 170, 255)),
+              ((12, 8, 28), (150, 80, 255), (0, 230, 255))
+          ]
+
+          for idx in range(5):
+              sp = str(scene_prompts[idx])
+              enc = urllib.parse.quote(sp + ", vertical 9:16, 8k resolution, cinematic lighting, no text, no watermark")
+              ok = False
+              for attempt in range(2):
+                  try:
+                      seed = int(time.time()) + (idx * 149) + attempt
+                      url = f"{img_host}{enc}?width=1080&height=1920&nologo=true&seed={seed}"
+                      resp = requests.get(url, timeout=28)
+                      if resp.status_code == 200 and len(resp.content) > 15000:
+                          with open(f"scenes/s_{idx}.jpg", "wb") as out_img:
+                              out_img.write(resp.content)
+                          ok = True
+                          break
+                  except Exception as e:
+                      print(f"Scene {idx} backup:", e)
+
+              if not ok:
+                  bg, c1, c2 = palettes[idx % len(palettes)]
+                  im = Image.new("RGB", (1080, 1920), bg)
+                  dr = ImageDraw.Draw(im)
+                  cx, cy = 540 + (idx - 2) * 45, 920 + (idx % 2) * 70
+                  for r in range(660, 20, -15):
+                      ratio = r / 660.0
+                      col = (
+                          int(c1[0] * ratio + c2[0] * (1 - ratio)),
+                          int(c1[1] * ratio + c2[1] * (1 - ratio)),
+                          int(c1[2] * ratio + c2[2] * (1 - ratio))
+                      )
+                      dr.ellipse((cx - r, cy - r, cx + r, cy + r), outline=col, width=4)
+                  im = im.filter(ImageFilter.GaussianBlur(radius=2))
+                  im.save(f"scenes/s_{idx}.jpg", quality=95)
+
+          dur = float(subprocess.check_output(
+              ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", "voice.mp3"]
+          ).decode().strip())
+
+          def fmt_t(sec):
+              h = int(sec // 3600)
+              m = int((sec % 3600) // 60)
+              s = int(sec % 60)
+              ms = int((sec - int(sec)) * 1000)
+              return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+          step = dur / len(hinglish_lines)
+          with open("subs.srt", "w", encoding="utf-8") as srt:
+              for i, line in enumerate(hinglish_lines):
+                  srt.write(f"{i+1}\n{fmt_t(i*step)} --> {fmt_t((i+1)*step)}\n{line}\n\n")
+
+          scene_dur = dur / 5.0
+          frames = math.ceil(scene_dur * 30)
+          clips = []
+          for i in range(5):
+              out_c = f"c_{i}.mp4"
+              z = "min(zoom+0.002,1.26)" if i % 2 == 0 else "if(eq(on,1),1.26,max(zoom-0.002,1.0))"
+              vf = f"scale=1620:2880,zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,format=yuv420p"
+              subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", f"scenes/s_{i}.jpg", "-vf", vf, "-t", str(scene_dur), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", out_c], check=True)
+              clips.append(out_c)
+
+          with open("list.txt", "w") as lf:
+              for c in clips:
+                  lf.write(f"file '{c}'\n")
+
+          subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "vis.mp4"], check=True)
+
+          subprocess.run([
+              "ffmpeg", "-y", "-f", "lavfi",
+              "-i", f"aevalsrc=0.04*sin(2*PI*110*t)+0.025*sin(2*PI*164.8*t):s=44100:d={dur+1}",
+              "-af", "lowpass=f=360", "bgm.wav"
+          ], check=True)
+
+          subprocess.run([
+              "ffmpeg", "-y", "-i", "voice.mp3", "-i", "bgm.wav",
+              "-filter_complex", "[0:a]volume=1.2[v];[1:a]volume=0.22[b];[v][b]amix=inputs=2:duration=first[a]",
+              "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "audio.m4a"
+          ], check=True)
+
+          ts = int(time.time())
+          out_filename = f"video_{ts}.mp4"
+          out_path = f"docs/videos/{out_filename}"
+          style = "FontName=DejaVu Sans,FontSize=17,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=140"
+          subprocess.run([
+              "ffmpeg", "-y", "-i", "vis.mp4", "-i", "audio.m4a",
+              "-vf", f"subtitles=subs.srt:force_style='{style}'",
+              "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+              "-c:a", "copy", "-shortest", out_path
+          ], check=True)
+
+          videos_list.insert(0, {
+              "title": title,
+              "file": f"videos/{out_filename}",
+              "date": time.strftime("%d %b %Y, %I:%M %p")
+          })
+          videos_list = videos_list[:30]
+          with open(manifest_path, "w", encoding="utf-8") as mf:
+              json.dump(videos_list, mf, indent=2, ensure_ascii=False)
+
+          html_page = """<!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>GillVK AI Video Studio</title>
+            <style>
+              body { background: #090b10; color: #fff; font-family: system-ui, sans-serif; margin: 0; padding: 20px; }
+              h1 { text-align: center; color: #00e5ff; margin-bottom: 6px; }
+              p.sub { text-align: center; color: #9aa4b2; margin-top: 0; margin-bottom: 24px; }
+              .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; max-width: 1100px; margin: auto; }
+              .card { background: #131722; border: 1px solid #232a3b; border-radius: 14px; padding: 14px; }
+              video { width: 100%; border-radius: 10px; background: #000; aspect-ratio: 9/16; }
+              h3 { font-size: 16px; margin: 10px 0 4px; }
+              .meta { font-size: 12px; color: #8b95a5; margin-bottom: 12px; }
+              .btn { display: block; text-align: center; background: #00e5ff; color: #000; font-weight: 700; padding: 10px; border-radius: 8px; text-decoration: none; }
+            </style>
+          </head>
+          <body>
+            <h1>GillVK Auto AI Video Studio</h1>
+            <p class="sub">1-Tap Direct Download to Phone Gallery</p>
+            <div class="grid" id="gallery"></div>
+            <script>
+              fetch('videos.json?t=' + Date.now())
+                .then(r => r.json())
+                .then(items => {
+                  const g = document.getElementById('gallery');
+                  items.forEach(v => {
+                    g.innerHTML += `
+                      <div class="card">
+                        <video controls playsinline preload="metadata" src="${v.file}"></video>
+                        <h3>${v.title}</h3>
+                        <div class="meta">${v.date}</div>
+                        <a class="btn" href="${v.file}" download>Download to Gallery</a>
+                      </div>`;
+                  });
+                });
+            </script>
+          </body>
+          </html>"""
+          with open("docs/index.html", "w", encoding="utf-8") as hf:
+              hf.write(html_page)
+          EOF
+          python3 web_studio.py
+
+      - name: Publish Video to Live Website
+        run: |
+          git config user.name "GillVK Studio Bot"
+          git config user.email "bot@github.com"
+          git add docs/
+          git commit -m "Publish new AI video to live gallery"
+          git push
